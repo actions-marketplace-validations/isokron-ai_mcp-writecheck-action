@@ -1,5 +1,12 @@
-# T0 worker: dispatch only (no schedule, push or pull_request). Comments below that say nightly or automatic
-# describe the earlier setup; see the README section "T0 workers".
+# NOT a T0 worker any more, and NOT in the t0-dogfood lane: it builds no result bundle (no t0-manifest job, no
+# worker-kit) and must not be dispatched by the pump. Dispatch only, by hand. Why: kind runs the cluster in privileged
+# Docker containers on the runner, which isokron-ai/mcp-surface-corpus's sandbox (gVisor, every capability dropped, a
+# run network with no way out) cannot give, and the server under test has to reach the cluster's API. So the server,
+# the experiment's build and kind's node image run on the plain runner, outside the sandbox. Any job of a run can
+# upload an artifact with the run's own Actions token, so a run that executes third-party code outside the sandbox
+# must not be the run whose sealed bundle tool-qa ingests: a forged result-<attempt>-0.tar.age (age encrypts to a
+# public key) would be indistinguishable. The sandboxed dogfood workers are dogfood-kronicle-lite, -sea-lite,
+# -writesafe, -grafana and -payload (test/dogfood-sandbox.test.mjs).
 #
 # Dogfood: this action against the Kubernetes MCP server research build, every night and on demand.
 #
@@ -32,7 +39,7 @@ on:
         required: true
         type: string
       attempt_id:
-        description: Attempt id (same character set). Names the manifest artifact t0-<attempt_id>.
+        description: Attempt id (same character set). Names the result artifact result-<attempt_id>-0.tar.age.
         required: true
         type: string
       fence:
@@ -294,30 +301,3 @@ jobs:
           plan-hash: ${{ env.ACCEPTED_PLAN_HASH }}
           artifact-name: kubernetes-vendor-full
           cli-path: ${{ env.MWSC_CLI_PATH }}
-
-  t0-manifest:
-    needs: [t0-start, research, vendor]
-    if: ${{ always() && needs.t0-start.outputs.go == 'true' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions: {}
-    steps:
-      - name: Write the manifest stub
-        env:
-          ATTEMPT_ID: ${{ needs.t0-start.outputs.attempt_id }}
-          FENCE: ${{ needs.t0-start.outputs.fence }}
-          RUN_KEY: ${{ needs.t0-start.outputs.run_key }}
-          RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: |
-          conclusion=success
-          for r in $RESULTS; do
-            case "$r" in failure) conclusion=failure ;; cancelled) [ "$conclusion" = failure ] || conclusion=cancelled ;; esac
-          done
-          CONCLUSION="$conclusion" node -e 'require("fs").writeFileSync("t0-manifest.json", JSON.stringify({ attempt_id: process.env.ATTEMPT_ID, fence: process.env.FENCE, run_key: process.env.RUN_KEY, conclusion: process.env.CONCLUSION }, null, 2) + "\n")'
-          cat t0-manifest.json
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: t0-${{ needs.t0-start.outputs.attempt_id }}
-          path: t0-manifest.json
-          if-no-files-found: error
-          retention-days: 3
